@@ -12,14 +12,15 @@ class BatchesMixin:
             raise MoveError('Select 1–100 folders')
         with self.lock:
             tid=self.create_task('review',f'Batch review · {len(items)} folders',dict(items=items))
-            plans,errors,seen=[],[],set()
+            plans,errors,seen,reserved=[],[],set(),{}
             for index,request in enumerate(items):
                 try:
                     if type(request.get('override_lock',False)) is not bool:raise MoveError('Lock override must be a boolean')
                     key=(request['source'],request['category'],request['name'])
                     if key in seen:raise MoveError('Folder selected more than once')
                     seen.add(key)
-                    plan=self.engine.plan(request)
+                    plan=self.engine.plan(request,reserved_bytes=reserved if request.get('target')=='auto' else None)
+                    reserved[plan['target']]=reserved.get(plan['target'],0)+plan['size']
                     plans.append((index,plan))
                     self.event(tid,'info','Folder review passed',index=index,folder='/'.join(key),destination=plan['destination'])
                 except (OSError,MoveError,KeyError,TypeError,ValueError) as e:

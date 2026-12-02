@@ -9,11 +9,12 @@ from .history import utcnow
 
 class SchedulesMixin:
     def init_schedules(self, db):
+        from .server import DEFAULT_GLOBAL
         db.executescript('CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY,name TEXT,data TEXT);'
                          'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY,value TEXT);')
         if not db.execute("SELECT 1 FROM meta WHERE key='global_settings'").fetchone():
             settings=json.loads(db.execute('SELECT data FROM settings WHERE id=1').fetchone()[0])
-            db.execute("INSERT INTO meta VALUES ('global_settings',?)",(json.dumps({k:settings[k] for k in ('location_roles','margin_gb')}),))
+            db.execute("INSERT INTO meta VALUES ('global_settings',?)",(json.dumps({**DEFAULT_GLOBAL, **{k:settings[k] for k in ('location_roles','margin_gb')}}),))
         if not db.execute("SELECT 1 FROM meta WHERE key='multiple_schedules'").fetchone():
             settings=json.loads(db.execute('SELECT data FROM settings WHERE id=1').fetchone()[0])
             policy={k:v for k,v in settings.items() if k!='location_roles'}
@@ -21,28 +22,40 @@ class SchedulesMixin:
             db.execute("UPDATE runs SET day='default:'||day")
             db.execute("INSERT INTO meta VALUES ('multiple_schedules','1')")
 
+    def _schedule_defaults(self):
+        from .server import DEFAULT_SETTINGS
+        return {k: v for k, v in DEFAULT_SETTINGS.items() if k != 'location_roles'}
+
     def schedule(self, sid):
         with self.db() as db:
             row=db.execute('SELECT * FROM schedules WHERE id=?',(sid,)).fetchone()
         if not row:raise MoveError('Schedule not found')
-        return dict(id=row['id'],name=row['name'],**json.loads(row['data']))
+        return dict(id=row['id'],name=row['name'],**{**self._schedule_defaults(), **json.loads(row['data'])})
 
     def schedules(self):
+        defaults = self._schedule_defaults()
         with self.db() as db:
             rows=db.execute('SELECT * FROM schedules ORDER BY name,id').fetchall()
-        return [dict(id=r['id'],name=r['name'],**json.loads(r['data']),next_run=self.next_run(json.loads(r['data']),r['id'])) for r in rows]
+        result = []
+        for r in rows:
+            data = {**defaults, **json.loads(r['data'])}
+            result.append(dict(id=r['id'], name=r['name'], **data, next_run=self.next_run(data, r['id'])))
+        return result
 
     def save_schedule(self, data):
         from .server import DEFAULT_SETTINGS
+        optional = {'min_fill_pct', 'target_fill_pct', 'quiet_minutes'}
         expected=set(DEFAULT_SETTINGS)-{'location_roles'}
-        if set(data)-{'id','name'} != expected:
+        required=expected-optional
+        provided=set(data)-{'id','name'}
+        if not required.issubset(provided) or not provided.issubset(expected):
             raise MoveError('Schedule fields do not match expected schema')
         name=data.get('name')
         if not isinstance(name,str) or not name.strip() or len(name)>80:
             raise MoveError('Give the schedule a name of 1–80 characters')
         sid=data.get('id')
         if sid is not None and (not isinstance(sid,str) or not sid):raise MoveError('Invalid schedule id')
-        policy={k:data[k] for k in expected}
+        policy={k: data[k] if k in data else DEFAULT_SETTINGS[k] for k in expected}
         with self.lock:
             combined={**policy,'location_roles':self.global_settings()['location_roles']}
             self.validate_settings(combined)

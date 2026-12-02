@@ -10,6 +10,7 @@ services:
       MOVER_TOKEN: "${MOVER_TOKEN:?Set MOVER_TOKEN in .env}"
       MOVER_STATE: /state
       MOVER_ROOTS: '{"Incoming":"/media/incoming","Library":"/media/library"}'
+      MOVER_VOLUME_IDS: '{"Incoming":"${MOVER_INCOMING_VOLUME_ID:?Set MOVER_INCOMING_VOLUME_ID after labeling the verified disk}","Library":"${MOVER_LIBRARY_VOLUME_ID:?Set MOVER_LIBRARY_VOLUME_ID after labeling the verified disk}"}'
     volumes:
       - type: bind
         source: ${MOVER_INCOMING_PATH:?Set MOVER_INCOMING_PATH in .env}

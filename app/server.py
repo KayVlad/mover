@@ -12,18 +12,21 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs
 from zoneinfo import ZoneInfo
-from .engine import Engine, MoveError, valid_category
+from .engine import Engine, MoveError, apply_low_io_priority, valid_category
 from .history import HistoryMixin, utcnow
 from .schedules import SchedulesMixin
 from .batches import BatchesMixin
 
 DEFAULT_SETTINGS = dict(enabled=False, frequency='daily', weekdays=[0,1,2,3,4,5,6], day=1,
                         time='03:00', timezone='Europe/Dublin', categories=[],
-                        age_days=0, margin_gb=5, source='', target='', location_roles={}, max_folders=10, max_gb=0)
+                        age_days=0, margin_gb=5, source='', target='', location_roles={},
+                        max_folders=10, max_gb=0,
+                        min_fill_pct=0, target_fill_pct=0, quiet_minutes=0)
+DEFAULT_GLOBAL = dict(margin_gb=5, wake_concurrency=1, low_io_priority=True)
 
 class Service(HistoryMixin, SchedulesMixin, BatchesMixin):
-    def __init__(self, roots, state_dir, require_mounts=True, start_worker=True):
-        self.engine = Engine(roots, require_mounts)
+    def __init__(self, roots, state_dir, require_mounts=True, start_worker=True, volume_ids=None):
+        self.engine = Engine(roots, require_mounts, volume_ids=volume_ids)
         Path(state_dir).mkdir(parents=True, exist_ok=True)
         self.db_path = str(Path(state_dir) / 'mover.sqlite')
         self.lock = threading.RLock()
@@ -31,8 +34,17 @@ class Service(HistoryMixin, SchedulesMixin, BatchesMixin):
         self.reviews = {}
         self.schedule_reviews = {}
         self.inventory_cache = []
+        self.category_cache = []
+        self.drive_cache = [dict(name=name, path=str(path), free=None, total=None, used=None,
+                                 status='unknown') for name,path in self.engine.roots.items()]
         self.inventory_time = 0
+        self.inventory_updated = None
+        self.inventory_dirty = True
+        self.inventory_generation = 0
+        self.inventory_status = 'unknown'
+        self.inventory_error = None
         self.inventory_lock = threading.Lock()
+        self.inventory_meta_lock = threading.Lock()
         self.last_inventory_error = None
         with self.db() as db:
             db.executescript('CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, data TEXT);'
@@ -76,16 +88,21 @@ class Service(HistoryMixin, SchedulesMixin, BatchesMixin):
 
     def global_settings(self):
         with self.db() as db:
-            return json.loads(db.execute("SELECT value FROM meta WHERE key='global_settings'").fetchone()[0])
+            stored = json.loads(db.execute("SELECT value FROM meta WHERE key='global_settings'").fetchone()[0])
+        return {**DEFAULT_GLOBAL, **stored}
 
     def apply_settings(self):
         settings = self.global_settings()
         self.engine.margin = settings['margin_gb'] * 1024**3
         self.engine.location_roles = dict(settings['location_roles'])
+        self.engine.wake_concurrency = settings['wake_concurrency']
 
     def validate_settings(self, data):
-        if set(data) != set(DEFAULT_SETTINGS):
+        optional = {'min_fill_pct', 'target_fill_pct', 'quiet_minutes'}
+        required = set(DEFAULT_SETTINGS) - optional
+        if not required.issubset(data) or not set(data).issubset(DEFAULT_SETTINGS):
             raise MoveError('Settings fields do not match expected schema')
+        data = {**{k: DEFAULT_SETTINGS[k] for k in optional}, **data}
         if type(data['enabled']) is not bool:
             raise MoveError('Enabled must be a boolean')
         if data['frequency'] not in ('daily','weekdays','monthly'):
@@ -112,17 +129,28 @@ class Service(HistoryMixin, SchedulesMixin, BatchesMixin):
             raise MoveError('Scheduled source and destination must be different locations')
         if data['enabled']:
             self.validate_route(data)
-        for key, low, high in [('age_days',0,36500), ('margin_gb',0,100000), ('max_folders',1,10000), ('max_gb',0,100000), ('day',1,28)]:
+        for key, low, high in [
+            ('age_days',0,36500), ('margin_gb',0,100000), ('max_folders',1,10000),
+            ('max_gb',0,100000), ('day',1,28),
+            ('min_fill_pct',0,99), ('target_fill_pct',0,99), ('quiet_minutes',0,10080),
+        ]:
             if type(data[key]) is not int or not low <= data[key] <= high:
                 raise MoveError(f'Invalid {key}: expected {low}–{high}')
+        if data['target_fill_pct'] > 0:
+            if data['min_fill_pct'] == 0:
+                raise MoveError('Set a source usage threshold (%) before setting a stop target (%)')
+            if data['target_fill_pct'] >= data['min_fill_pct']:
+                raise MoveError('Stop target (%) must be lower than source usage threshold (%)')
         return data
 
     def save_settings(self,data):
-        self.validate_settings(data)
+        data = self.validate_settings(data)
         with self.lock:
+            current_global = self.global_settings()
+            updated_global = {**current_global, 'location_roles': data['location_roles'], 'margin_gb': data['margin_gb']}
             with self.db() as db:
                 db.execute('UPDATE settings SET data=? WHERE id=1',(json.dumps(data),))
-                db.execute("UPDATE meta SET value=? WHERE key='global_settings'",(json.dumps({k:data[k] for k in ('location_roles','margin_gb')}),))
+                db.execute("UPDATE meta SET value=? WHERE key='global_settings'",(json.dumps(updated_global),))
                 # Compatibility with the previous single-policy API.
                 if db.execute("SELECT 1 FROM schedules WHERE id='default'").fetchone():
                     policy={k:v for k,v in data.items() if k!='location_roles'}
@@ -131,18 +159,26 @@ class Service(HistoryMixin, SchedulesMixin, BatchesMixin):
         return data
 
     def save_global_settings(self,data):
-        if set(data) != {'location_roles','margin_gb'}:raise MoveError('Invalid global settings fields')
+        allowed = {'location_roles', 'margin_gb', 'wake_concurrency', 'low_io_priority'}
+        if not {'location_roles', 'margin_gb'}.issubset(data) or not set(data).issubset(allowed):
+            raise MoveError('Invalid global settings fields')
         with self.lock:
-            settings={**self.settings(),**data}
+            current = self.global_settings()
+            merged = {**current, **data}
+            if type(merged['wake_concurrency']) is not int or not 1 <= merged['wake_concurrency'] <= 32:
+                raise MoveError('Invalid wake_concurrency: expected 1–32')
+            if type(merged['low_io_priority']) is not bool:
+                raise MoveError('Low I/O priority must be a boolean')
+            settings={**self.settings(),'location_roles':merged['location_roles'],'margin_gb':merged['margin_gb']}
             # Changing global roles does not silently toggle schedules. Their
             # next run logs an error if an automatic route is no longer valid.
             self.validate_settings({**settings,'enabled':False})
             with self.db() as db:
-                db.execute("UPDATE meta SET value=? WHERE key='global_settings'",(json.dumps(data),))
-                legacy=self.settings();legacy['location_roles']=data['location_roles']
+                db.execute("UPDATE meta SET value=? WHERE key='global_settings'",(json.dumps(merged),))
+                legacy=self.settings();legacy['location_roles']=merged['location_roles']
                 db.execute('UPDATE settings SET data=? WHERE id=1',(json.dumps(legacy),))
             self.apply_settings()
-        return data
+        return merged
 
     def jobs(self):
         with self.db() as db:
@@ -189,7 +225,7 @@ class Service(HistoryMixin, SchedulesMixin, BatchesMixin):
                     os.fsync(fd)
                 finally:
                     os.close(fd)
-                self.inventory_time = 0
+                self.invalidate_inventory()
                 # A lock change alters the source manifest; old reviews expire.
                 self.reviews.clear()
                 self.schedule_reviews.clear()
@@ -243,7 +279,10 @@ class Service(HistoryMixin, SchedulesMixin, BatchesMixin):
         return dict(id=jid)
 
     def cancel(self, jid):
-        with self.lock, self.db() as db:
+        # Scans can wait for disk wake-up while holding the review lock. Keep
+        # cancellation independent; serialize read/modify/write inside SQLite.
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT status,details FROM jobs WHERE id=?', (jid,)).fetchone()
             if not row or row['status'] not in ('queued','running'):
                 raise MoveError('Job is not active')
@@ -257,6 +296,7 @@ class Service(HistoryMixin, SchedulesMixin, BatchesMixin):
 
     def update(self, jid, status=None, **changes):
         with self.lock, self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT status,details FROM jobs WHERE id=?', (jid,)).fetchone()
             details = json.loads(row['details'])
             details.update(changes)
@@ -271,6 +311,7 @@ class Service(HistoryMixin, SchedulesMixin, BatchesMixin):
 
     def process_one(self):
         with self.lock, self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
             row = db.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY created LIMIT 1").fetchone()
             if not row:
                 return False
@@ -284,17 +325,19 @@ class Service(HistoryMixin, SchedulesMixin, BatchesMixin):
             now = time.monotonic()
             phase=kw.get('phase');key=(phase,kw.get('current'))
             if key != last_event[0]:
-                labels={'copying':'Copying file','file_copied':'File copied and published','verifying':'Verifying source tree and destination content','file_verified':'File content verified','cleaning':'Removing verified source entries','source_removed':'Source file removed','directory_removed':'Empty source directory removed','completed':'Move completed'}
+                labels={'waking':'Waking storage location','copying':'Copying file','file_copied':'File copied and published','verifying':'Verifying source tree and destination content','file_verified':'File content verified','cleaning':'Removing verified source entries','source_removed':'Source file removed','directory_removed':'Empty source directory removed','completed':'Move completed'}
                 self.event(jid,'info',labels.get(phase,phase or 'Progress'),**kw)
                 last_event[0]=key
             if now-last_update[0] > .25 or kw.get('phase') != 'copying':
                 self.update(jid, **kw)
                 last_update[0] = now
         try:
+            apply_low_io_priority(self.global_settings()['low_io_priority'])
             self.engine.move(json.loads(row['request']), progress, lambda: self.cancelled(jid))
             self.update(jid, 'completed',finished=utcnow())
-            self.inventory_time = 0
+            self.invalidate_inventory()
         except Exception as e:
+            self.invalidate_inventory()
             status='cancelled' if self.cancelled(jid) else 'failed'
             self.event(jid,'warning' if status=='cancelled' else 'error',str(e),error_type=type(e).__name__)
             self.update(jid,status,error=str(e),error_type=type(e).__name__,finished=utcnow())
@@ -324,26 +367,59 @@ class Service(HistoryMixin, SchedulesMixin, BatchesMixin):
                 and not r['locked'] and not r['error'] and r['age'] is not None and r['age'] >= settings['age_days']]
 
     def policy(self, execute=False, schedule_id=None, parent_task_id=None, reviewed_plans=None):
+        import shutil
         settings = self.settings() if schedule_id is None else {**{k:v for k,v in self.schedule(schedule_id).items() if k not in ('id','name')},'location_roles':self.global_settings()['location_roles']}
+        settings = {**DEFAULT_SETTINGS, **settings}
         self.validate_route(settings)
-        result, errors, used = [], [], 0
+        min_fill_pct = settings.get('min_fill_pct', 0)
+        target_fill_pct = settings.get('target_fill_pct', 0)
+        quiet_minutes = settings.get('quiet_minutes', 0)
+        source_usage = None
+        if min_fill_pct > 0:
+            self.engine.check_drives(verify_volume=True)
+            source_usage = shutil.disk_usage(self.engine.roots[settings['source']])
+            used_pct = (source_usage.used / source_usage.total * 100.0) if source_usage.total else 0.0
+            if used_pct < min_fill_pct:
+                if parent_task_id:
+                    self.event(parent_task_id, 'info',
+                               f'Source usage ({used_pct:.1f}%) is below threshold ({min_fill_pct}%); skipping offload',
+                               source=settings['source'], used_pct=round(used_pct, 1), min_fill_pct=min_fill_pct)
+                return dict(folders=[], errors=[], total_bytes=0)
+        result, errors, used, reserved = [], [], 0, {}
         rows=[r for r in self.engine.inventory() if r['drive']==settings['source'] and r['category'] in settings['categories']]
+        # Evict oldest-modified folders first so caps and watermarks prioritize cold data.
+        rows.sort(key=lambda r: (r['newest_mtime_ns'] if r.get('newest_mtime_ns') is not None else float('inf'), r['category'], r['name']))
+        now_ns = time.time_ns()
         for row in rows:
             folder=row['category']+'/'+row['name']
             if row['error']:
                 errors.append(dict(folder=folder,error=row['error']))
                 continue
-            reason='locked' if row['locked'] else 'empty' if row['age'] is None else 'too new' if row['age']<settings['age_days'] else None
+            quiet_skip = (quiet_minutes > 0 and row.get('newest_mtime_ns') is not None
+                          and (now_ns - row['newest_mtime_ns']) < quiet_minutes * 60 * 10**9)
+            reason=('locked' if row['locked']
+                    else 'empty' if row['age'] is None
+                    else 'too new' if row['age']<settings['age_days']
+                    else 'recently modified (quiet window)' if quiet_skip
+                    else None)
             if reason:
                 if parent_task_id:self.event(parent_task_id,'info','Folder skipped: '+reason,folder=folder,age=row['age'])
                 continue
+            if target_fill_pct > 0 and source_usage is not None and source_usage.total > 0:
+                projected_pct = max(0, source_usage.used - used) / source_usage.total * 100.0
+                if projected_pct <= target_fill_pct:
+                    if parent_task_id:
+                        self.event(parent_task_id, 'info',
+                                   f'Projected source usage reached target ({target_fill_pct}%)',
+                                   projected_pct=round(projected_pct, 1), target_fill_pct=target_fill_pct)
+                    break
             if len(result) >= settings['max_folders']:
                 break
             if settings['max_gb'] and used+row['size'] > settings['max_gb'] * 1024**3:
                 continue
             request = dict(source=settings['source'], category=row['category'], name=row['name'], target=settings['target'], destination_category=row['category'],margin_gb=settings['margin_gb'])
             try:
-                plan = self.engine.plan(request)
+                plan = self.engine.plan(request, reserved_bytes=reserved)
                 public = {k:v for k,v in plan.items() if not k.startswith('_')}
                 if reviewed_plans is not None:reviewed_plans.append(plan)
                 if execute:
@@ -352,6 +428,7 @@ class Service(HistoryMixin, SchedulesMixin, BatchesMixin):
                     public.update(self.enqueue(plan))
                 result.append(public)
                 used += row['size']
+                reserved[plan['target']] = reserved.get(plan['target'], 0) + plan['size']
             except (OSError, MoveError) as e:
                 errors.append(dict(folder=f"{row['category']}/{row['name']}", error=str(e)))
         return dict(folders=result, errors=errors, total_bytes=used)
@@ -368,33 +445,86 @@ class Service(HistoryMixin, SchedulesMixin, BatchesMixin):
                 self.last_inventory_error = str(e)
             self.stop.wait(10)
 
-    def state(self, refresh=False):
+    def invalidate_inventory(self):
+        with self.inventory_meta_lock:
+            self.inventory_generation += 1
+            self.inventory_dirty = True
+            self.inventory_time = 0
+
+    def scan_inventory(self):
         import shutil
+        # A hung filesystem must not start a growing collection of scan threads.
+        if not self.inventory_lock.acquire(blocking=False):
+            return
+        with self.inventory_meta_lock:
+            generation = self.inventory_generation
+            self.inventory_status = 'waking'
         try:
-            self.engine.check_drives()
-            with self.inventory_lock:
-                if refresh or time.monotonic()-self.inventory_time > 30:
-                    self.inventory_cache = self.engine.inventory()
-                    self.inventory_time = time.monotonic()
-                folders = self.inventory_cache
-            self.last_inventory_error = None
-        except (OSError, MoveError) as e:
-            folders = []
-            self.last_inventory_error = str(e)
-        drives = []
-        for name, path in self.engine.roots.items():
-            try:
+            self.engine.wake_drives()
+            categories = self.engine.categories()
+            folders = self.engine.inventory(categories)
+            drives = []
+            for name,path in self.engine.roots.items():
                 usage = shutil.disk_usage(path)
-                drives.append(dict(name=name, path=str(path), free=usage.free, total=usage.total, used=usage.used, role=self.global_settings()['location_roles'].get(name,'unassigned')))
-            except OSError:
-                drives.append(dict(name=name, path=str(path), free=0, total=0, used=0, role=self.global_settings()['location_roles'].get(name,'unassigned')))
+                drives.append(dict(name=name,path=str(path),free=usage.free,total=usage.total,used=usage.used,status='ready'))
+            # Do not publish a scan if a volume changed while it was being read.
+            self.engine.check_drives(verify_volume=True)
+            previous = {(r['drive'],r['category'],r['name']):r for r in self.inventory_cache}
+            present = {(r['drive'],r['category'],r['name']) for r in folders}
+            for drive,category,name in previous.keys() - present:
+                # An empty/stale enumeration is not evidence that known data
+                # disappeared. Confirm missing rows independently by pathname.
+                path = self.engine.folder(drive,category,name)
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    continue
+                raise MoveError(f'Incomplete scan: {drive}/{category}/{name} still exists but was not listed; refresh after checking the drive')
+            for row in folders:
+                if row['error']:
+                    old = previous.get((row['drive'],row['category'],row['name']))
+                    if old:
+                        row.update({key:old[key] for key in ('size','files','age')})
+                    row['stale'] = True
+            with self.inventory_meta_lock:
+                self.inventory_cache, self.category_cache, self.drive_cache = folders,categories,drives
+                self.inventory_time = time.monotonic()
+                self.inventory_updated = utcnow()
+                self.inventory_error = 'Some folders could not be scanned; their contents are unknown.' if any(r['error'] for r in folders) else None
+                self.inventory_status = 'unavailable' if self.inventory_error else 'ready'
+        except Exception as e:
+            with self.inventory_meta_lock:
+                # Retain the last successful result, explicitly marked stale.
+                self.inventory_error = str(e)
+                self.inventory_status = 'unavailable'
+        finally:
+            with self.inventory_meta_lock:
+                self.inventory_dirty = self.inventory_generation != generation
+            self.inventory_lock.release()
+
+    def state(self, refresh=False):
+        # Status polling reads cached storage data. Only explicit scans and
+        # changes made by this service request new disk I/O.
+        if refresh or self.inventory_dirty:
+            self.scan_inventory()
+        with self.inventory_meta_lock:
+            folders = self.inventory_cache
+            categories = self.category_cache
+            inventory_status = self.inventory_status
+            inventory_updated = self.inventory_updated
+            stale = self.inventory_dirty or inventory_status != 'ready'
+            error = self.inventory_error
+            roles = self.global_settings()['location_roles']
+            drives = [dict(d,role=roles.get(d['name'],'unassigned'),
+                           status=inventory_status if stale else d['status']) for d in self.drive_cache]
         with self.db() as db:
             last_run = db.execute('SELECT created,result FROM runs ORDER BY created DESC LIMIT 1').fetchone()
         schedule_run = dict(created=last_run['created'], **json.loads(last_run['result'] or '{}')) if last_run else None
         with self.db() as db:
             active_jobs=db.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running')").fetchone()[0]
         return dict(active_jobs=active_jobs,global_settings=self.global_settings(),schedules=self.schedules(),schedule_run=schedule_run, folders=folders, drives=drives, jobs=self.jobs(), settings=self.settings(), next_run=self.next_run(),
-                    error=self.last_inventory_error, demo=not self.engine.require_mounts, categories=self.engine.categories())
+                    error=error or self.last_inventory_error, demo=not self.engine.require_mounts, categories=categories,
+                    inventory_status=inventory_status,inventory_updated=inventory_updated,inventory_stale=stale)
 
 class Handler(BaseHTTPRequestHandler):
     server_version = 'Mover'
@@ -412,7 +542,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def authenticated(self):
         token = self.server.token
-        return not token or hmac.compare_digest(self.headers.get('Authorization',''), 'Bearer '+token)
+        authorization = self.headers.get('Authorization','')
+        return not token or (authorization.isascii() and hmac.compare_digest(authorization.encode('ascii'), ('Bearer '+token).encode('utf-8')))
 
     def do_GET(self):
         parsed=urlsplit(self.path)
@@ -535,7 +666,13 @@ def main():
         fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise SystemExit('Another mover instance uses this state directory')
-    service = Service(roots, state_dir, require_mounts=not demo)
+    try:
+        volume_ids = json.loads(os.environ.get('MOVER_VOLUME_IDS','{}'))
+    except ValueError:
+        raise SystemExit('MOVER_VOLUME_IDS must be a JSON object of location names and expected volume IDs')
+    if not isinstance(volume_ids,dict):
+        raise SystemExit('MOVER_VOLUME_IDS must be a JSON object')
+    service = Service(roots, state_dir, require_mounts=not demo, volume_ids=volume_ids)
     server = ThreadingHTTPServer((os.environ.get('MOVER_BIND','127.0.0.1'), int(os.environ.get('MOVER_PORT','8080'))), Handler)
     server.service, server.token = service, token
     print(f'Mover listening on {server.server_address}; demo={demo}', flush=True)

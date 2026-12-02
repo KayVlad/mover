@@ -123,7 +123,12 @@ class EngineTests(unittest.TestCase):
         self.put(self.src/'.mvlock',b'')
         self.put(self.src/'e1')
         self.req['override_lock']=True
-        with patch('app.engine.tempfile.mkstemp',side_effect=PermissionError('denied')):
+        original_open = os.open
+        def refuse_temp(path, flags, *args, **kwargs):
+            if str(path).startswith('.mover-') and flags & os.O_CREAT:
+                raise PermissionError('denied')
+            return original_open(path, flags, *args, **kwargs)
+        with patch('app.engine.os.open',side_effect=refuse_temp):
             with self.assertRaises(PermissionError):self.move()
         self.assertTrue((self.src/'.mvlock').exists())
 
@@ -189,9 +194,10 @@ class EngineTests(unittest.TestCase):
     def test_atomic_publish_race_never_overwrites(self):
         self.put(self.src/'e1')
         original=os.link
-        def collide(src,dst):
-            Path(dst).write_bytes(b'other writer')
-            original(src,dst)
+        def collide(src,dst,**kwargs):
+            fd=os.open(dst,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600,dir_fd=kwargs['dst_dir_fd'])
+            os.write(fd,b'other writer');os.close(fd)
+            original(src,dst,**kwargs)
         with patch('app.engine.os.link',side_effect=collide):
             with self.assertRaises(FileExistsError):self.move()
         self.assertEqual((self.dst/'e1').read_bytes(),b'other writer')
@@ -238,11 +244,11 @@ class EngineTests(unittest.TestCase):
 
     def test_unlink_error_is_reported(self):
         self.put(self.src/'e1')
-        original=Path.unlink
+        original=os.unlink
         def fail(path,*args,**kwargs):
-            if path==self.src/'e1':raise PermissionError('cannot delete')
+            if path=='e1':raise PermissionError('cannot delete')
             return original(path,*args,**kwargs)
-        with patch.object(Path,'unlink',fail):
+        with patch('app.engine.os.unlink',side_effect=fail):
             with self.assertRaises(PermissionError):self.move()
         self.assertTrue((self.src/'e1').exists())
         self.assertTrue((self.dst/'e1').exists())

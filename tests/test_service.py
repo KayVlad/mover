@@ -331,6 +331,19 @@ class HTTPTests(ServiceFixture):
         self.assertEqual(self.request('/api/state',headers={'Authorization':''})[0],401)
         self.assertEqual(self.request('/api/run-now',{},headers={'Authorization':''})[0],401)
 
+    def test_non_ascii_token_is_rejected_without_dropping_connection(self):
+        self.assertEqual(self.request('/api/state',headers={'Authorization':'Bearer caf\u00e9'})[0],401)
+
+    def test_offline_drive_returns_stale_state_instead_of_service_error(self):
+        self.assertEqual(self.request('/api/state')[0],200)
+        self.roots['drive2'].rename(self.base/'offline-drive')
+        status,raw,_ = self.request('/api/scan',{})
+        self.assertEqual(status,200)
+        state = json.loads(raw)
+        self.assertTrue(state['inventory_stale'])
+        self.assertEqual(state['inventory_status'],'unavailable')
+        self.assertEqual(len(state['folders']),1)
+
     def test_cross_origin_write_refused(self):
         self.assertEqual(self.request('/api/run-now',{},headers={'Origin':'https://evil.example'})[0],403)
         self.assertEqual(self.service.jobs(),[])

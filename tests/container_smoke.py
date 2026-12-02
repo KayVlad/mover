@@ -14,6 +14,8 @@ with tempfile.TemporaryDirectory(prefix='mover-container-') as tmp:
     base=Path(tmp)
     roots={d:base/d for d in ('ssd1','drive1','drive2','state')}
     for p in roots.values():p.mkdir()
+    volume_ids={d:secrets.token_hex(16) for d in roots if d!='state'}
+    for d,value in volume_ids.items():(roots[d]/'.mover-volume-id').write_text(value+'\n')
     src=roots['ssd1']/'Anime/Frieren'
     src.mkdir(parents=True);(src/'Season2').mkdir();(src/'Season2/e2').write_bytes(b'new season')
     (src/'Season1').mkdir()
@@ -23,7 +25,8 @@ with tempfile.TemporaryDirectory(prefix='mover-container-') as tmp:
     token=secrets.token_urlsafe(32)
     args=['podman','run','-d','--name',name,'--userns=keep-id','--user',f'{os.getuid()}:{os.getgid()}',
           '--read-only','--tmpfs','/tmp','--cap-drop=ALL','--security-opt=no-new-privileges',
-          '-p','127.0.0.1::8080','-e','MOVER_TOKEN='+token]
+          '-p','127.0.0.1::8080','-e','MOVER_TOKEN='+token,
+          '-e','MOVER_VOLUME_IDS='+json.dumps(volume_ids)]
     for d,p in roots.items():args.extend(['-v',f'{p}:'+('/state' if d=='state' else '/mnt/'+d+'/data/Media')])
     args.append(image)
     subprocess.run(args,check=True,capture_output=True)
@@ -44,6 +47,14 @@ with tempfile.TemporaryDirectory(prefix='mover-container-') as tmp:
         assert not state['demo'] and not state['settings']['enabled']
         try:api('state',authenticated=False);raise AssertionError('Unauthorized API accepted')
         except urllib.error.HTTPError as e:assert e.code==401
+        marker=roots['drive2']/'.mover-volume-id'
+        marker.write_text('wrong-physical-volume\n')
+        try:
+            try:api('review',dict(source='ssd1',category='Anime',name='Frieren',target='drive1'));raise AssertionError('Wrong physical volume accepted')
+            except urllib.error.HTTPError as e:
+                assert e.code==400 and 'volume ID mismatch' in json.load(e)['error']
+            assert (src/'Season2/e2').read_bytes()==b'new season'
+        finally:marker.write_text(volume_ids['drive2']+'\n')
         settings={**state['settings'],'margin_gb':0,'age_days':77,'source':'drive1','target':'auto','location_roles':{'ssd1':'cold','drive1':'cache','drive2':'unassigned'}}
         api('settings',settings)
         role_review=api('review',dict(source='drive1',category='Anime',name='Frieren',target='auto',destination_category='Series'))

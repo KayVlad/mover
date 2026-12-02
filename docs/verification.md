@@ -1,5 +1,13 @@
 # Verification
 
+Tiered-cache operations, UI redesign, and safety hardening verified:
+
+- 175 backend/HTTP tests (including staged HDD wake-up concurrency, inline-hash copy I/O reduction, cache high/low watermarks, quiet window, oldest-first eviction, projected multi-drive cold balancing, source/destination changes during final hashing, identical-content inode replacement, cancellation during hashing and stalled reviews, directory/temporary-file symlink swaps, metadata/xattr preservation, explicit volume identity, stale inventory, false-empty listings, and non-ASCII authentication).
+- Headless Chromium desktop/mobile workflows (dark & light themes, drive-card filtering, inline destination auto-review, live queue progress, split-pane Activity inspector, unified Settings), with zero JavaScript errors and zero mobile overflow.
+- Python 3.12 production container integration (`container_smoke.py` and `container_boundaries_smoke.py`) with real bind mounts, explicit volume IDs, mismatched marker and nested tmpfs mount refusal, non-root/read-only execution, persistence, and verified moves.
+
+The setup now requires explicit volume labeling before production startup. Dashboard polling reads cached media information; explicit scans and service changes refresh it. The tests still do not simulate physical spindown, disk disconnects, machine power loss, or actual mergerfs behavior.
+
 Verified locally on 2026-10-05:
 
 - 145 backend tests passed on Python 3.13, including 180 generated split-folder layouts.

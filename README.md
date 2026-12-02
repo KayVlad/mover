@@ -13,7 +13,8 @@ Built with Python's standard library, SQLite, and plain HTML/CSS/JavaScript. No 
 - Directory merging when relative file paths do not overlap; existing files are never overwritten.
 - Folder/category locks and explicit manual overrides.
 - User-assigned Cache, Cold storage, and Unassigned roles.
-- Named schedules with independent routes, timezone, categories, age, capacity margin, and run limits.
+- Named schedules with independent routes, timezone, categories, age, quiet window, cache usage watermarks, capacity margin, and run limits.
+- Staged HDD wake-up concurrency (default 1 drive at a time), oldest-first eviction, multi-drive cold-tier balancing, and best-effort low I/O priority.
 - One-use schedule reviews: Run now queues exactly the previewed folders and resolved destinations.
 - SHA-256 verification, repeated mount/identity checks, and individual verified source cleanup.
 - Searchable task logs, structured timelines, cancellation, and restart interruption handling.
@@ -49,6 +50,15 @@ python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 
 Edit `.env`: paste the generated token, set the physical media paths, and set `MOVER_UID`/`MOVER_GID` to the media owner's IDs. The service needs write/delete permissions on media and write access to `state`.
 
+Before the first production start, verify that each host media path is on the intended mounted physical disk. For example, inspect `findmnt --target /mnt/ssd1/data/Media -o SOURCE,FSTYPE,TARGET` and check the reported source against your disk configuration. Then label each verified media directory:
+
+```bash
+python3 scripts/label_volume.py /mnt/ssd1/data/Media
+python3 scripts/label_volume.py /mnt/drive1/data/Media
+```
+
+Put the printed IDs into `MOVER_INCOMING_VOLUME_ID` and `MOVER_LIBRARY_VOLUME_ID` in `.env`. This explicit setup is also required when upgrading an existing deployment. The script refuses to replace an existing `.mover-volume-id`; reuse its contents after verifying the mount. Keep the expected IDs in your configuration, and do not copy a marker to another disk or generate it automatically during startup. Missing, unsafe, or mismatched markers stop production startup and move preflight.
+
 ```bash
 docker compose up -d --build
 ```
@@ -76,11 +86,14 @@ To add locations, add a bind mount and its matching name/path to `MOVER_ROOTS` i
 ```yaml
 environment:
   MOVER_ROOTS: '{"Incoming":"/media/incoming","Library":"/media/library","Archive":"/media/archive"}'
+  MOVER_VOLUME_IDS: '{"Incoming":"<incoming-id>","Library":"<library-id>","Archive":"<archive-id>"}'
 ```
 
 For each volume, use an existing physical host media directory, a matching container target, and `bind.create_host_path: false`. **Never configure the mergerfs union as a location.**
 
 Every production media root must itself be a mountpoint. Docker bind mounts satisfy this requirement, but cannot prove the correct physical disk is mounted on the host. Verify the host mounts before startup. For direct host execution, bind-mount a media subdirectory if it is not itself a mountpoint.
+
+Storage cards and folder rows show the last scan, with its timestamp. Status polling uses this cache to avoid repeatedly waking disks. Refresh explicitly rescans; lock changes and finished or failed moves also invalidate the cache. A scan waiting for a disk reports `waking`; failures preserve the last inventory as stale and disable selection actions until a successful refresh. Unknown capacity is never reported as zero. Moves and schedules always perform fresh validation independent of the displayed cache. A blocked kernel I/O call can still delay a scan or worker; a cancellation request is accepted independently and takes effect when that I/O returns.
 
 New category directories appear on refresh. A missing destination category is created when a confirmed move executes; review identifies it beforehand. Hidden directories and symlink categories are excluded from discovery. Loose files directly under a media root or category are not move units.
 
@@ -111,6 +124,7 @@ One worker processes moves sequentially. Disabling or deleting a schedule does n
 | Variable | Default | Purpose |
 |---|---|---|
 | `MOVER_ROOTS` | unset | JSON map of location names to absolute category-containing paths; overrides legacy defaults |
+| `MOVER_VOLUME_IDS` | required in production | JSON map of every location name to its explicitly provisioned `.mover-volume-id` |
 | `MOVER_STATE` | `.state` locally; `/state` in image | SQLite settings/history and instance lock |
 | `MOVER_TOKEN` | required in production | Random token, at least 24 characters |
 | `MOVER_BIND` | `127.0.0.1` locally; `0.0.0.0` in image | HTTP listen address |
@@ -126,6 +140,7 @@ For direct host execution:
 
 ```bash
 export MOVER_ROOTS='{"Incoming":"/media/incoming","Archive":"/media/archive"}'
+export MOVER_VOLUME_IDS='{"Incoming":"<incoming-id>","Archive":"<archive-id>"}'
 export MOVER_TOKEN='your-random-token-at-least-24-characters'
 python3 -m app.server
 ```
@@ -138,7 +153,7 @@ The image's health check uses port 8080; keep that container port when using the
 python3 -m unittest discover -s tests -v
 ```
 
-145 backend tests passed at the last verification, along with real-browser and production-container checks. See [Verification](docs/verification.md) for commands, adversarial checks, and coverage limits.
+175 backend tests passed at the last verification, along with real-browser and production-container checks. See [Verification](docs/verification.md) for commands, adversarial checks, and coverage limits.
 
 ```text
 app/                Backend and static frontend

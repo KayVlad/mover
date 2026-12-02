@@ -1,14 +1,544 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mover · Storage control</title><link rel="stylesheet" href="/style.css"></head><body>
-<aside><a class="brand" href="/">↗ <span>mover<span class="dot">.</span></span></a><div class="workspace">STORAGE WORKSPACE</div><nav><button class="nav active" data-view="folders">▦ &nbsp; Folders</button><button class="nav" data-view="logs">≡ &nbsp; Logs <span id="active-count"></span></button><button class="nav" data-view="schedules">◷ &nbsp; Schedules</button><button class="nav" data-view="settings">⚙ &nbsp; Settings</button></nav><div class="aside-foot"><span class="status-dot"></span> Single move queue<br><small>Verified before source cleanup</small></div></aside>
-<main><header><div><div class="eyebrow">YOUR STORAGE, IN ORDER</div><h1 id="page-title">Folders</h1></div><div class="header-actions"><span id="demo" class="badge">TEST DRIVES</span><button id="refresh" class="secondary">↻ Refresh</button></div></header><div id="notice" role="status" hidden></div><section id="drives" class="drives"></section>
-<section class="schedule-bar"><div class="schedule-icon">◷</div><div class="schedule-copy"><strong>Scheduled moves</strong><span id="schedule-summary">Loading schedules…</span></div><button id="edit-policy" class="text-button">Manage schedules ↗</button></section>
-<section id="folders-view"><div class="section-heading"><div><h2>Folder library</h2><p>Select folders to move or change their locks.</p></div><span id="folder-count" class="badge"></span></div><div class="filters"><input id="search" placeholder="Search folders…" aria-label="Search folders"><select id="filter-drive" aria-label="Filter location"><option value="">All locations</option></select><select id="filter-category" aria-label="Filter category"><option value="">All categories</option></select><select id="filter-status" aria-label="Filter status"><option value="">All statuses</option><option value="ready">Ready</option><option value="locked">Locked</option><option value="error">Errors</option></select></div><div class="selection-toolbar"><strong id="selection-count">0 selected</strong><button id="clear-selection" class="text-button">Clear</button><div class="selection-actions"><button id="lock-selected" class="secondary" disabled>Lock</button><button id="unlock-selected" class="secondary" disabled>Unlock</button><button id="move-selected" class="primary" disabled>Move selected →</button></div></div><div id="selection-errors" class="error" role="alert" hidden></div><div class="table-wrap folder-table"><table><thead><tr><th><input id="select-all" type="checkbox" aria-label="Select all visible folders"></th><th>Folder / category</th><th>Location</th><th>Size</th><th>Age</th><th>Status</th></tr></thead><tbody id="folders"></tbody></table><div id="empty" class="empty" hidden>No folders match these filters.</div></div><div class="footnote">↳ Existing files are never overwritten. Shared directories can be merged when file paths don’t overlap. Selection applies to physical folders on their listed locations.</div></section>
-<section id="logs-view" hidden><div class="section-heading"><div><h2>Task logs</h2><p>Move tasks, reviews, batches and scheduled runs. Open a task for its full timeline.</p></div><span id="log-count" class="badge"></span></div><div class="filters"><input id="log-search" placeholder="Search tasks, routes or errors…" aria-label="Search logs"><select id="log-kind" aria-label="Task type"><option value="">All task types</option><option value="move">Moves</option><option value="review">Reviews</option><option value="batch">Batches</option><option value="schedule">Scheduled runs</option><option value="lock">Locks</option></select><select id="log-status" aria-label="Task status"><option value="">All statuses</option><option>queued</option><option>running</option><option>completed</option><option>failed</option><option>cancelled</option><option>interrupted</option></select></div><div id="jobs"></div><button id="more-logs" class="secondary" hidden>Load more tasks</button></section>
-<section id="schedules-view" hidden><div class="section-heading"><div><h2>Schedules</h2><p>Independent routes and timing, sharing one move queue.</p></div><button id="new-schedule" class="primary">+ Add schedule</button></div><div id="schedules"></div></section>
-<section id="settings-view" hidden><div class="section-heading"><div><h2>Location settings</h2><p>Assign roles for automatic destinations. Schedules have their own move limits.</p></div></div><form id="settings-form" class="settings-card"><fieldset><legend>Location roles</legend><p class="footnote">You assign the roles. Automatic destinations use only cold storage; source is always your choice.</p><div id="location-roles" class="form-grid"></div></fieldset><label>Keep free for manual moves, GB<input name="margin_gb" type="number" min="0" max="100000" required></label><div class="form-actions"><button class="primary" type="submit">Save settings</button></div></form></section><footer>Safe by default. No file overwrites. No folder renaming.</footer></main>
-<dialog id="move-dialog" class="wide-dialog"><form id="move-form"><div class="dialog-heading"><div class="eyebrow">MANUAL MOVE</div><h2 id="move-title"></h2></div><p id="move-source" class="muted"></p><div class="form-grid"><label>Destination category<select id="move-category"><option value="">Keep each folder’s category</option></select></label><label>Destination location<select id="move-target" required><option value="">Choose destination…</option></select></label></div><label id="override-label" class="override" hidden><input id="override-lock" type="checkbox"> Override move locks for the selected folders for this batch</label><div id="review-result" class="review" hidden></div><p id="move-error" class="error" role="alert"></p><p class="footnote">The source is removed only after verification. Pause applications writing to these folders before starting.</p><div class="form-actions"><button type="button" id="close-move" class="secondary">Cancel</button><button id="review-move" class="primary" type="submit">Review batch →</button><button id="confirm-move" class="primary" type="button" hidden>Confirm batch</button></div></form></dialog>
-<dialog id="schedule-dialog"><form id="schedule-form"><h2 id="schedule-title">New schedule</h2><div class="form-grid"><label>Schedule name<input name="name" maxlength="80" required></label><label class="enabled-label">Enabled<input name="enabled" type="checkbox"></label><label>Source location<select name="source" required><option value="">Choose source…</option></select></label><label>Destination location<select name="target" required><option value="">Choose destination…</option></select></label><label>Frequency<select name="frequency"><option value="daily">Daily</option><option value="weekdays">Selected weekdays</option><option value="monthly">Monthly</option></select></label><label>Start time<input type="time" name="time" required></label><label>Timezone<input name="timezone" required></label><label>Day of month (1–28)<input name="day" type="number" min="1" max="28" required></label><label>Minimum age, days<input name="age_days" type="number" min="0" max="36500" required></label><label>Keep free, GB<input name="margin_gb" type="number" min="0" max="100000" required></label><label>Maximum folders per run<input name="max_folders" type="number" min="1" max="10000" required></label><label>Maximum GB per run (0 = unlimited)<input name="max_gb" type="number" min="0" max="100000" required></label></div><fieldset><legend>Weekdays</legend><div id="weekdays" class="checks"></div></fieldset><fieldset><legend>Categories</legend><div id="categories" class="checks"></div></fieldset><p class="footnote">Locks are always respected. Missed runs are skipped. Disabling or deleting a schedule leaves already queued moves in the queue.</p><p id="schedule-error" class="error" role="alert"></p><div class="form-actions"><button type="button" id="close-schedule" class="secondary">Cancel</button><button class="primary" type="submit">Save schedule</button></div></form></dialog>
-<dialog id="delete-dialog"><h2>Delete schedule?</h2><p id="delete-name" class="muted"></p><p>Existing task logs and queued moves will remain.</p><div class="form-actions"><button id="cancel-delete" class="secondary">Cancel</button><button id="confirm-delete" class="primary">Delete schedule</button></div></dialog>
-<dialog id="policy-dialog"><h2 id="policy-title">Schedule preview</h2><div id="policy-preview"></div><div class="form-actions"><button id="close-policy" class="secondary">Close</button><button id="confirm-policy" class="primary" hidden>Run schedule now</button></div></dialog>
-<dialog id="task-dialog" class="wide-dialog"><div class="dialog-heading"><div class="eyebrow">TASK DETAIL</div><h2 id="task-title"></h2></div><div id="task-meta"></div><div id="task-children"></div><div id="task-events" class="timeline"></div><button id="more-events" class="secondary" hidden>Load more events</button><div class="form-actions"><button id="close-task" class="secondary">Close</button></div></dialog>
-<dialog id="auth-dialog"><form id="auth-form"><h2>Connect to Mover</h2><p class="muted">Enter your server access token. It stays in this browser tab.</p><label>Access token<input type="password" id="auth-token" required autocomplete="off"></label><div class="form-actions"><button class="primary">Connect</button></div></form></dialog><script src="/app.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mover · Tiered Storage</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <a class="brand" href="/">
+          <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="6" rx="1.5"></rect>
+            <rect x="3" y="14" width="18" height="6" rx="1.5"></rect>
+            <path d="M12 10v4"></path>
+            <path d="M9.5 12.2 12 14.5l2.5-2.3"></path>
+          </svg>
+          <span>Mover</span>
+        </a>
+        <span id="demo" class="pill pill-demo" hidden>Demo</span>
+        <nav class="tabs" aria-label="Primary">
+          <button type="button" class="tab active" data-view="storage">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14a9 3 0 0 0 18 0V5"></path><path d="M3 12a9 3 0 0 0 18 0"></path></svg>
+            <span>Storage</span>
+          </button>
+          <button type="button" class="tab" data-view="activity">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+            <span>Activity</span>
+            <span id="active-count" class="tab-badge" hidden></span>
+          </button>
+          <button type="button" class="tab" data-view="settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+            <span>Settings</span>
+          </button>
+        </nav>
+      </div>
+      <div class="topbar-right">
+        <button type="button" id="schedule-chip" class="status-chip" title="Open automated schedules in Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15 14"></polyline></svg>
+          <span id="schedule-summary">Loading…</span>
+        </button>
+        <button type="button" id="refresh" class="btn btn-secondary" title="Rescan physical drives">
+          <svg class="icon-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><polyline points="21 3 21 9 15 9"></polyline></svg>
+          <span>Rescan</span>
+        </button>
+        <button type="button" id="theme-toggle" class="btn btn-icon" aria-label="Switch color theme" title="Switch light / dark theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div id="notice" class="notice" role="status" hidden>
+      <span id="notice-text"></span>
+      <button type="button" id="notice-close" class="notice-close" aria-label="Dismiss notice">&times;</button>
+    </div>
+
+    <!-- STORAGE VIEW -->
+    <section id="storage-view" class="view">
+      <div class="section-bar">
+        <div class="section-bar-left">
+          <h1 class="section-title">Storage Tiers</h1>
+          <span id="inventory-status" class="scan-meta" role="status">Checking drives…</span>
+        </div>
+        <div class="section-bar-right">
+          <span id="drive-filter-pill" class="active-filter-pill" hidden>
+            <span id="drive-filter-label"></span>
+            <button type="button" id="clear-drive-filter" aria-label="Show all locations">&times;</button>
+          </span>
+          <button type="button" id="configure-tiers" class="btn-link">Configure tiers</button>
+        </div>
+      </div>
+
+      <div id="stale-banner" class="alert-banner" role="alert" hidden>
+        <div class="alert-body">
+          <strong>Storage unverified</strong>
+          <span id="stale-banner-text"></span>
+        </div>
+        <button type="button" id="stale-rescan" class="btn btn-secondary btn-sm">Rescan now</button>
+      </div>
+
+      <section id="drives" class="drives-grid" aria-label="Configured storage locations"></section>
+
+      <section id="live-queue" class="live-queue" aria-label="Active move queue" hidden></section>
+
+      <section class="panel library-panel">
+        <div class="library-head">
+          <div class="library-title-row">
+            <h2>Folders</h2>
+            <span id="folder-count" class="count-pill">0</span>
+          </div>
+          <div class="filters">
+            <div class="search-wrap">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+              <input id="search" type="search" placeholder="Filter by folder or category…" aria-label="Search folders">
+            </div>
+            <select id="filter-drive" aria-label="Filter location">
+              <option value="">All locations</option>
+            </select>
+            <select id="filter-category" aria-label="Filter category">
+              <option value="">All categories</option>
+            </select>
+            <select id="filter-status" aria-label="Filter status">
+              <option value="">All statuses</option>
+              <option value="ready">Ready</option>
+              <option value="locked">Locked</option>
+              <option value="empty">Empty</option>
+              <option value="error">Errors</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="selection-bar" class="action-bar" data-has-selection="false">
+          <div class="action-bar-left">
+            <strong id="selection-count">No folders selected</strong>
+            <span id="selection-hint" class="muted-inline">Click rows or checkboxes to batch move or lock.</span>
+            <button type="button" id="clear-selection" class="btn-link" hidden>Clear</button>
+          </div>
+          <div class="action-bar-right">
+            <label class="inline-target-wrap">
+              <span class="sr-only">Quick move destination</span>
+              <select id="quick-target" aria-label="Destination for selected folders">
+                <option value="">Move destination…</option>
+              </select>
+            </label>
+            <button type="button" id="lock-selected" class="btn btn-secondary btn-sm" disabled>Lock</button>
+            <button type="button" id="unlock-selected" class="btn btn-secondary btn-sm" disabled>Unlock</button>
+            <button type="button" id="move-selected" class="btn btn-primary btn-sm" disabled>Move selected</button>
+          </div>
+        </div>
+
+        <div id="selection-errors" class="inline-error" role="alert" hidden></div>
+
+        <div class="table-wrap">
+          <table class="folder-table">
+            <thead>
+              <tr>
+                <th class="col-check"><input id="select-all" type="checkbox" aria-label="Select all visible folders"></th>
+                <th class="col-name"><button type="button" class="sort-btn" data-sort="name">Folder <span class="sort-ind"></span></button></th>
+                <th class="col-drive"><button type="button" class="sort-btn" data-sort="drive">Location <span class="sort-ind"></span></button></th>
+                <th class="col-size num"><button type="button" class="sort-btn" data-sort="size">Size <span class="sort-ind"></span></button></th>
+                <th class="col-age num"><button type="button" class="sort-btn" data-sort="age">Age <span class="sort-ind"></span></button></th>
+                <th class="col-status"><button type="button" class="sort-btn" data-sort="status">Status <span class="sort-ind"></span></button></th>
+                <th class="col-actions"><span class="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody id="folders"></tbody>
+          </table>
+          <div id="empty" class="empty-state" hidden>No folders match the current filters.</div>
+        </div>
+
+        <div class="library-foot">
+          <span>Verified with SHA-256 before source cleanup · Existing destination files are never overwritten · Non-overlapping directories merge safely.</span>
+        </div>
+      </section>
+    </section>
+
+    <!-- ACTIVITY VIEW -->
+    <section id="activity-view" class="view" hidden>
+      <div class="section-bar">
+        <div class="section-bar-left">
+          <h1 class="section-title">Activity &amp; Logs</h1>
+          <span id="log-count" class="count-pill">0</span>
+        </div>
+      </div>
+
+      <section id="activity-queue" class="live-queue" hidden></section>
+
+      <div class="activity-layout">
+        <div class="panel activity-list-panel">
+          <div class="filters activity-filters">
+            <div class="search-wrap">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+              <input id="log-search" type="search" placeholder="Search tasks, folders, or errors…" aria-label="Search logs">
+            </div>
+            <select id="log-kind" aria-label="Task type">
+              <option value="">All types</option>
+              <option value="move">Moves</option>
+              <option value="batch">Batches</option>
+              <option value="schedule">Scheduled runs</option>
+              <option value="review">Reviews</option>
+              <option value="lock">Locks</option>
+            </select>
+            <select id="log-status" aria-label="Task status">
+              <option value="">All statuses</option>
+              <option value="queued">Queued</option>
+              <option value="running">Running</option>
+              <option value="completed">Completed</option>
+              <option value="failed">Failed</option>
+              <option value="cancelled">Cancelled</option>
+              <option value="interrupted">Interrupted</option>
+            </select>
+          </div>
+          <div id="jobs" class="task-list"></div>
+          <div class="list-more">
+            <button type="button" id="more-logs" class="btn btn-secondary btn-sm" hidden>Load more tasks</button>
+          </div>
+        </div>
+
+        <aside id="task-inspector" class="panel task-inspector" aria-label="Selected task details">
+          <div id="inspector-empty" class="empty-state inspector-empty">
+            <p>Select a task to view its timeline, verified files, and route parameters.</p>
+          </div>
+          <div id="inspector-body" hidden>
+            <div class="inspector-head">
+              <div>
+                <div id="inspector-eyebrow" class="meta-label"></div>
+                <h2 id="inspector-title"></h2>
+              </div>
+              <button type="button" id="inspector-back" class="btn btn-secondary btn-sm" hidden>&larr; Back</button>
+            </div>
+            <div id="inspector-meta" class="task-meta"></div>
+            <div id="inspector-children" class="task-children"></div>
+            <div id="inspector-events" class="timeline"></div>
+            <button type="button" id="inspector-more" class="btn btn-secondary btn-sm" hidden>Load more events</button>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- SETTINGS VIEW -->
+    <section id="settings-view" class="view" hidden>
+      <div class="section-bar">
+        <div class="section-bar-left">
+          <h1 class="section-title">Settings</h1>
+          <span class="scan-meta">Storage tiers, safety margins, automated schedules, and preferences.</span>
+        </div>
+      </div>
+
+      <div class="settings-stack">
+        <!-- Section 1: Storage Tiers & Defaults -->
+        <form id="settings-form" class="panel settings-section">
+          <div class="settings-section-head">
+            <div>
+              <h2>Storage Tiers &amp; Free-Space Margin</h2>
+              <p>Assign each physical location a role. Automatic cold placement only chooses locations marked <strong>Cold storage</strong> with the most free space.</p>
+            </div>
+            <span id="settings-dirty-pill" class="pill pill-warn" hidden>Unsaved changes</span>
+          </div>
+
+          <div id="location-roles" class="roles-list"></div>
+
+          <div class="form-grid settings-options">
+            <label class="field">
+              <span>Minimum free space to keep (manual moves, GB)</span>
+              <input name="margin_gb" type="number" min="0" max="100000" required>
+            </label>
+            <label class="field">
+              <span>Drives to wake at a time (spindown protection)</span>
+              <input name="wake_concurrency" type="number" min="1" max="32" required>
+              <small class="field-help">Default 1 wakes spun-down HDDs one at a time to avoid PSU spin-up spikes.</small>
+            </label>
+          </div>
+
+          <div class="settings-row">
+            <label class="toggle-setting">
+              <span class="toggle">
+                <input name="low_io_priority" type="checkbox">
+                <span></span>
+              </span>
+              <span>
+                <strong>Low I/O priority for background moves</strong>
+                <small>Uses best-effort lowest Linux I/O priority so playback stays responsive.</small>
+              </span>
+            </label>
+            <div class="settings-save">
+              <button class="btn btn-primary" type="submit">Save storage settings</button>
+            </div>
+          </div>
+        </form>
+
+        <!-- Section 2: Automated Schedules -->
+        <section id="schedules-section" class="panel settings-section">
+          <div class="settings-section-head">
+            <div>
+              <h2>Automated Schedules</h2>
+              <p>Define timed routes to offload folders between locations. Schedules share a single sequential queue and always respect locks.</p>
+            </div>
+            <button type="button" id="new-schedule" class="btn btn-primary">+ New schedule</button>
+          </div>
+          <div id="schedules" class="schedule-list"></div>
+        </section>
+
+        <!-- Section 3: Interface & Connection -->
+        <section class="panel settings-section">
+          <div class="settings-section-head">
+            <div>
+              <h2>Interface &amp; Access</h2>
+              <p>Local browser preferences and server authentication.</p>
+            </div>
+          </div>
+          <div class="pref-grid">
+            <div class="pref-row">
+              <div>
+                <strong>Appearance</strong>
+                <p>Switch between dark slate and light neutral surfaces.</p>
+              </div>
+              <div class="segmented" role="group" aria-label="Theme">
+                <button type="button" class="seg-btn" data-theme-choice="dark">Dark</button>
+                <button type="button" class="seg-btn" data-theme-choice="light">Light</button>
+              </div>
+            </div>
+            <div class="pref-row">
+              <div>
+                <strong>Server connection</strong>
+                <p id="auth-status-copy">Access token is stored in this browser tab only.</p>
+              </div>
+              <button type="button" id="change-token" class="btn btn-secondary btn-sm">Change token</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <!-- MOVE / REVIEW DIALOG -->
+  <dialog id="move-dialog" class="modal modal-wide">
+    <form id="move-form">
+      <div class="modal-head">
+        <div>
+          <span class="meta-label">Move folders</span>
+          <h2 id="move-title"></h2>
+        </div>
+        <button type="button" id="close-move-x" class="modal-close" aria-label="Close">&times;</button>
+      </div>
+
+      <div id="move-source" class="selected-chips"></div>
+
+      <div class="form-grid">
+        <label class="field">
+          <span>Destination location</span>
+          <select id="move-target" required>
+            <option value="">Choose destination…</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Destination category</span>
+          <select id="move-category">
+            <option value="">Keep each folder’s category</option>
+          </select>
+        </label>
+      </div>
+
+      <label id="override-label" class="check-banner" hidden>
+        <input id="override-lock" type="checkbox">
+        <span>Override move locks for this batch only (lock files stay in place)</span>
+      </label>
+
+      <div id="review-result" class="review-box" hidden></div>
+      <p id="move-error" class="inline-error" role="alert" hidden></p>
+
+      <p class="modal-note">Pause applications writing to these folders before moving. Source files are removed only after SHA-256 verification.</p>
+
+      <div class="modal-actions">
+        <button type="button" id="close-move" class="btn btn-secondary">Cancel</button>
+        <button id="review-move" class="btn btn-primary" type="submit">Review move</button>
+        <button id="confirm-move" class="btn btn-primary" type="button" hidden>Start move</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- SCHEDULE EDITOR DIALOG -->
+  <dialog id="schedule-dialog" class="modal modal-wide">
+    <form id="schedule-form">
+      <div class="modal-head">
+        <div>
+          <span class="meta-label">Automation</span>
+          <h2 id="schedule-title">New schedule</h2>
+        </div>
+        <button type="button" id="close-schedule-x" class="modal-close" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="form-grid">
+        <label class="field">
+          <span>Schedule name</span>
+          <input name="name" maxlength="80" placeholder="e.g. Nightly cache offload" required>
+        </label>
+        <label class="field field-toggle">
+          <span>Status</span>
+          <span class="toggle-line">
+            <span class="toggle">
+              <input name="enabled" type="checkbox">
+              <span></span>
+            </span>
+            <span class="toggle-copy">Enable automatic runs</span>
+          </span>
+        </label>
+        <label class="field">
+          <span>Source location</span>
+          <select name="source" required>
+            <option value="">Choose source…</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Destination location</span>
+          <select name="target" required>
+            <option value="">Choose destination…</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Frequency</span>
+          <select name="frequency">
+            <option value="daily">Daily</option>
+            <option value="weekdays">Selected weekdays</option>
+            <option value="monthly">Monthly</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Start time</span>
+          <input type="time" name="time" required>
+        </label>
+        <label class="field">
+          <span>Timezone (IANA)</span>
+          <input name="timezone" required>
+        </label>
+        <label class="field" id="schedule-day-field">
+          <span>Day of month (1–28)</span>
+          <input name="day" type="number" min="1" max="28" required>
+        </label>
+        <label class="field">
+          <span>Minimum file age (days)</span>
+          <input name="age_days" type="number" min="0" max="36500" required>
+        </label>
+        <label class="field">
+          <span>Quiet window before moving (minutes, 0 = off)</span>
+          <input name="quiet_minutes" type="number" min="0" max="10080" required>
+        </label>
+        <label class="field">
+          <span>Source usage threshold % (0 = always)</span>
+          <input name="min_fill_pct" type="number" min="0" max="99" required>
+        </label>
+        <label class="field">
+          <span>Stop moving below % (0 = no target)</span>
+          <input name="target_fill_pct" type="number" min="0" max="99" required>
+        </label>
+        <label class="field">
+          <span>Keep free on destination (GB)</span>
+          <input name="margin_gb" type="number" min="0" max="100000" required>
+        </label>
+        <label class="field">
+          <span>Max folders per run</span>
+          <input name="max_folders" type="number" min="1" max="10000" required>
+        </label>
+        <label class="field">
+          <span>Max GB per run (0 = unlimited)</span>
+          <input name="max_gb" type="number" min="0" max="100000" required>
+        </label>
+      </div>
+
+      <fieldset id="weekdays-field" class="field-group">
+        <legend>Run on weekdays</legend>
+        <div id="weekdays" class="check-pills"></div>
+      </fieldset>
+
+      <fieldset class="field-group">
+        <legend>Included categories</legend>
+        <div id="categories" class="check-pills"></div>
+      </fieldset>
+
+      <p class="modal-note">Locks are always respected. Missed runs are skipped; disabling or deleting a schedule does not cancel queued jobs.</p>
+      <p id="schedule-error" class="inline-error" role="alert" hidden></p>
+
+      <div class="modal-actions">
+        <button type="button" id="close-schedule" class="btn btn-secondary">Cancel</button>
+        <button class="btn btn-primary" type="submit">Save schedule</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- DELETE SCHEDULE DIALOG -->
+  <dialog id="delete-dialog" class="modal">
+    <div class="modal-head">
+      <h2>Delete schedule?</h2>
+      <button type="button" id="cancel-delete-x" class="modal-close" aria-label="Close">&times;</button>
+    </div>
+    <p id="delete-name" class="dialog-lead"></p>
+    <p class="modal-note">Existing task logs and already queued moves will remain untouched.</p>
+    <div class="modal-actions">
+      <button type="button" id="cancel-delete" class="btn btn-secondary">Cancel</button>
+      <button type="button" id="confirm-delete" class="btn btn-danger">Delete schedule</button>
+    </div>
+  </dialog>
+
+  <!-- SCHEDULE PREVIEW / RUN NOW DIALOG -->
+  <dialog id="policy-dialog" class="modal modal-wide">
+    <div class="modal-head">
+      <div>
+        <span class="meta-label">Schedule preview</span>
+        <h2 id="policy-title">Schedule preview</h2>
+      </div>
+      <button type="button" id="close-policy-x" class="modal-close" aria-label="Close">&times;</button>
+    </div>
+    <div id="policy-preview" class="preview-list"></div>
+    <div class="modal-actions">
+      <button type="button" id="close-policy" class="btn btn-secondary">Close</button>
+      <button type="button" id="confirm-policy" class="btn btn-primary" hidden>Run schedule now</button>
+    </div>
+  </dialog>
+
+  <!-- TASK DETAIL DIALOG (used from Storage live queue or on narrow viewports) -->
+  <dialog id="task-dialog" class="modal modal-wide">
+    <div class="modal-head">
+      <div>
+        <span class="meta-label">Task detail</span>
+        <h2 id="task-title"></h2>
+      </div>
+      <button type="button" id="close-task-x" class="modal-close" aria-label="Close">&times;</button>
+    </div>
+    <div id="task-meta" class="task-meta"></div>
+    <div id="task-children" class="task-children"></div>
+    <div id="task-events" class="timeline"></div>
+    <button type="button" id="more-events" class="btn btn-secondary btn-sm" hidden>Load more events</button>
+    <div class="modal-actions">
+      <button type="button" id="close-task" class="btn btn-secondary">Close</button>
+    </div>
+  </dialog>
+
+  <!-- AUTH DIALOG -->
+  <dialog id="auth-dialog" class="modal">
+    <form id="auth-form">
+      <div class="modal-head">
+        <div>
+          <span class="meta-label">Authentication</span>
+          <h2>Connect to Mover</h2>
+        </div>
+      </div>
+      <p class="modal-note">Enter your server access token. It is stored in session storage for this browser tab only.</p>
+      <label class="field">
+        <span>Access token</span>
+        <input type="password" id="auth-token" required autocomplete="off">
+      </label>
+      <div class="modal-actions">
+        <button class="btn btn-primary" type="submit">Connect</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>

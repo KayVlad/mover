@@ -6,16 +6,18 @@ Mover operates on physical locations. Do not configure a mergerfs union as a sou
 
 1. Validate media roots and paths; inspect source manifests, locks, collisions, and destination capacity plus margin.
 2. Acquire advisory locks at every configured media root to coordinate cooperating Mover instances.
-3. Copy each source file into a temporary destination file. Check source identity and SHA-256 contents; preserve file permissions and timestamps.
+3. Copy each source file into a temporary destination file through pinned directory descriptors. Check source identity and SHA-256 contents; preserve file permissions and timestamps. Apply file and directory metadata through open descriptors so a symlink swap cannot redirect those changes.
 4. Publish using an exclusive hard link, never replacing an existing destination entry. Sync file data and destination directories.
 5. Recheck the entire source manifest, both copies, and collisions on other physical branches.
-6. Remove verified source files individually. Remove directories only when empty; never recursively delete source trees.
+6. Hash both open files and recheck their signatures and directory entries after hashing, immediately before removing each source file through its pinned parent directory. Remove directories only when empty; never recursively delete source trees.
 
 New files are owned by the service user. New destination directories receive source directory ownership/metadata; failure to preserve required metadata stops the move. Existing destination directories retain their metadata. Use a service UID/GID compatible with your media.
 
 Existing file collisions are errors, including byte-identical duplicates. File/directory conflicts, symlinks, hard-linked files, special files, and differing-device filesystem boundaries are refused. Checks include category and folder paths beneath each media root. A same-device bind mount is not guaranteed to be identified as a filesystem boundary by device checks.
 
-Mount checks verify availability, mountpoint status in production, and root device/inode identity captured at startup. Roots are checked repeatedly during moves. Docker bind mounts do not prove the underlying host directory is on the intended physical disk; arrange host mount ordering and verify disks before starting Mover.
+Production requires an explicitly provisioned `.mover-volume-id` in every media root and the matching expected IDs in `MOVER_VOLUME_IDS`. The application never creates or adopts markers automatically. Missing, symlinked, hard-linked, non-regular, or mismatched markers are refused. Mount checks verify availability, mountpoint status in production, and root device/inode identity captured after marker validation. Markers are rechecked during scans and move preflight; root identity checks continue throughout moves. Docker bind mounts do not prove the underlying host directory is on the intended physical disk; arrange host mount ordering and verify disks before labeling volumes. A marker copied to the wrong filesystem defeats this identity check.
+
+Sleeping disks remain mounted during ordinary standby. Reads can wait for wake-up or fail; they do not establish that a volume is empty. Dashboard status polling uses the last scan without touching media. Explicit Refresh and service changes request a new scan. Failed scans retain the last inventory, labeled stale, and unavailable capacity remains unknown. Displayed contents never replace fresh move preflight checks. A stalled scan does not hold up cancellation requests or launch parallel replacement scans; cancellation cannot interrupt a kernel I/O call already in progress.
 
 ## Failure behavior
 
